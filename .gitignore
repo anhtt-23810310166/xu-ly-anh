@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# Models & outputs (tùy chọn: nếu file model nhẹ <50MB có thể commit, nếu nặng thì ignore)
+*.h5
+*.keras
+*.pt
+*.pth
+*.joblib
+*.pkl
+results/*.png
+!results/.gitkeep
+!models/.gitkeep
+!samples/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db

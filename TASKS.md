@@ -1,0 +1,68 @@
+# Phân công nhiệm vụ chi tiết (Nhóm 3 người)
+
+## Nguyên tắc phối hợp
+- **Trưởng nhóm (Lead — cầm `main`):** Quản lý kiến trúc, khóa nhánh `main` (Branch Protection), review & merge PR, test tích hợp toàn hệ thống.
+- **Thành viên 1 (TV1 — Tiền xử lý ảnh OpenCV):** Chỉ sửa `src/preprocessing.py`, `tests/test_preprocessing.py`, `samples/`.
+- **Thành viên 2 (TV2 — Mô hình ML/DL & Giao diện):** Chỉ sửa `src/model.py`, `app.py`, `tests/test_model.py`, `models/`, `results/`.
+
+> **Chuẩn giao tiếp bắt buộc giữa TV1 và TV2:**
+> - `extract_digits(image)` trả về list `[((x, y, w, h), digit_28x28), ...]` sắp xếp từ trái sang phải.
+> - Mỗi `digit_28x28` phải là `numpy.ndarray`, `shape=(28, 28)`, `dtype=np.float32`, giá trị `[0.0, 1.0]`, nền đen (`0.0`), chữ trắng (`1.0`).
+> - `predict_digit(model, digit_28x28)` nhận đúng mảng `(28, 28)` đó và trả về `(label: int, confidence: float)`.
+
+---
+
+## Chi tiết công việc từng người
+
+### 1. Trưởng nhóm (Người cầm `main`)
+- [ ] Push bộ khung ban đầu lên nhánh `main` trên GitHub.
+- [ ] Vào **Settings -> Branches -> Add branch protection rule** cho `main`:
+  - Bật **Require a pull request before merging** (`Require approvals: 1`).
+  - Bật **Do not allow bypassing the above settings** (hoặc giữ quyền admin để tự merge khi duyệt PR).
+- [ ] Mời 2 thành viên vào repo (**Settings -> Collaborators**, quyền `Write`).
+- [ ] Duyệt PR theo từng giai đoạn (PR1 -> PR2 -> PR3), kiểm tra code không phá chuẩn giao tiếp, chạy `pytest` và `streamlit run app.py` để nghiệm thu.
+
+---
+
+### 2. Thành viên 1 — Tiền xử lý ảnh & Tách chữ số (OpenCV)
+**File phụ trách:** `src/preprocessing.py`, `tests/test_preprocessing.py`, `samples/`
+
+- **Giai đoạn 1 (PR #1 — Nhánh `feat/preprocessing-binarize`):**
+  - Hoàn thiện `preprocess_image(image)`:
+    - Chuyển ảnh BGR sang Grayscale.
+    - Khử nhiễu bằng `cv2.GaussianBlur` (hoặc `cv2.medianBlur`).
+    - Nhị phân hóa bằng `cv2.threshold(..., cv2.THRESH_OTSU)` hoặc `cv2.adaptiveThreshold`.
+    - Tự động kiểm tra nền: nếu nền sáng hơn chữ (ảnh chụp giấy trắng mực đen), tự đảo bit (`cv2.bitwise_not`) để luôn ra **nền đen, chữ trắng**.
+    - Áp dụng phép toán hình thái học (`dilate`/`morphologyEx`) nhẹ nếu nét viết quá mảnh.
+- **Giai đoạn 2 (PR #2 — Nhánh `feat/preprocessing-extract`):**
+  - Hoàn thiện `format_digit_roi(roi, target_size=28)`:
+    - Giữ nguyên tỷ lệ khung hình, padding thành hình vuông.
+    - Resize về `20x20` rồi đặt vào tâm khung `28x28` (chuẩn MNIST).
+    - Chuẩn hóa về `float32` trong `[0.0, 1.0]`.
+  - Hoàn thiện `extract_digits(image)`:
+    - Tìm contour bằng `cv2.findContours(..., cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)`.
+    - Lọc bỏ nhiễu (box có `w < 5` hoặc `h < 10`, hoặc diện tích quá nhỏ).
+    - Sắp xếp các box từ trái sang phải (`key=lambda b: b[0]`).
+    - Trả về danh sách `[((x, y, w, h), digit_28x28), ...]`.
+- **Giai đoạn 3 (PR #3 — Nhánh `feat/preprocessing-tests`):**
+  - Thêm 5–10 ảnh viết tay thực tế (1 chữ số và dãy nhiều chữ số) vào `samples/`.
+  - Viết test trong `tests/test_preprocessing.py` kiểm tra đúng `shape == (28, 28)`, `dtype == float32`, giá trị nằm trong `[0.0, 1.0]`, tách đúng số lượng chữ số trên ảnh mẫu.
+
+---
+
+### 3. Thành viên 2 — Huấn luyện mô hình & Giao diện Demo
+**File phụ trách:** `src/model.py`, `app.py`, `tests/test_model.py`, `models/`, `results/`
+
+- **Giai đoạn 1 (PR #1 — Nhánh `feat/model-cnn`):**
+  - Hoàn thiện `build_model()` trong `src/model.py`: xây dựng mạng CNN (Conv2D -> MaxPooling2D -> Dropout -> Dense) trên tập MNIST (`keras.datasets.mnist`).
+  - Chuẩn hóa ảnh train về `[0.0, 1.0]`, thêm **Data Augmentation** nhẹ (xoay ±10°, dịch chuyển ±10%, zoom ±10%) để mô hình nhận tốt chữ viết tay thực tế ngoài đời.
+  - Hoàn thiện `train_and_evaluate()`: train đạt Accuracy >= 98.5% trên tập test, lưu model vào `models/digit_cnn.keras`, xuất biểu đồ Accuracy/Loss và Confusion Matrix vào `results/`.
+- **Giai đoạn 2 (PR #2 — Nhánh `feat/model-predict`):**
+  - Hoàn thiện `load_trained_model()` và `predict_digit(model, digit_28x28)` trả về `(int(label), float(confidence))`.
+  - Viết unit test trong `tests/test_model.py` (kiểm tra load model, input `(28, 28)` trả về `0 <= label <= 9` và `0.0 <= confidence <= 1.0`).
+- **Giai đoạn 3 (PR #3 — Nhánh `feat/ui-streamlit`):**
+  - Hoàn thiện `app.py` bằng Streamlit:
+    - Cho phép upload ảnh chữ số viết tay (`.jpg`, `.png`) hoặc chọn ảnh mẫu từ `samples/`.
+    - Gọi `extract_digits(image)` từ `src.preprocessing` và `predict_batch(model, digits)` từ `src.model`.
+    - Vẽ khung chữ nhật (bounding box) + nhãn số + % độ tin cậy lên ảnh kết quả.
+    - Hiển thị chuỗi số nhận diện được (ví dụ: `"2026"`) và bảng ảnh `28x28` sau tiền xử lý để dễ kiểm chứng.
