@@ -265,38 +265,291 @@ def preprocess_image(image: np.ndarray) -> np.ndarray:
     return binary
 
 
-def format_digit_roi(roi: np.ndarray, target_size: int = 28) -> np.ndarray:
-    """Chuẩn hóa 1 vùng ảnh chữ số (ROI) về kích thước 28x28 chuẩn MNIST.
+def _center_by_mass(canvas: np.ndarray) -> np.ndarray:
+    """Căn chỉnh trọng tâm (center of mass) chữ số về đúng tâm ảnh theo chuẩn MNIST."""
+    target_size = canvas.shape[0]
+    moments = cv2.moments(canvas)
+    if moments["m00"] <= 1e-6:
+        return canvas
 
-    Gợi ý:
+    cx = moments["m10"] / moments["m00"]
+    cy = moments["m01"] / moments["m00"]
+    center = (target_size - 1) / 2.0
+    shift_x = center - cx
+    shift_y = center - cy
+
+    nz_y, nz_x = np.where(canvas > 1e-3)
+    if nz_x.size == 0:
+        return canvas
+
+    border = 1 if target_size >= 8 else 0
+    min_sx = border - float(nz_x.min())
+    max_sx = (target_size - 1 - border) - float(nz_x.max())
+    min_sy = border - float(nz_y.min())
+    max_sy = (target_size - 1 - border) - float(nz_y.max())
+
+    shift_x = float(np.clip(shift_x, min_sx, max_sx)) if min_sx <= max_sx else 0.0
+    shift_y = float(np.clip(shift_y, min_sy, max_sy)) if min_sy <= max_sy else 0.0
+
+    if abs(shift_x) <= 1e-2 and abs(shift_y) <= 1e-2:
+        return canvas
+
+    transform = np.array([[1.0, 0.0, shift_x], [0.0, 1.0, shift_y]], dtype=np.float32)
+    shifted = cv2.warpAffine(
+        canvas,
+        transform,
+        (target_size, target_size),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    max_val = float(shifted.max())
+    if max_val > 0.0:
+        shifted = shifted / max_val
+    return np.clip(shifted, 0.0, 1.0).astype(np.float32)
+
+
+def format_digit_roi(roi: np.ndarray, target_size: int = 28) -> np.ndarray:
+    """Chuẩn hóa 1 vùng ảnh chữ số (ROI) về kích thước target_size x target_size chuẩn MNIST.
+
+    Pipeline chuẩn hóa:
+    - Cắt sát vùng pixel chữ số (tight crop) để loại bỏ lề đen thừa nếu có.
     - Giữ nguyên tỷ lệ khung hình (aspect ratio), thêm viền đen (padding) thành hình vuông.
-    - Resize về (20, 20) rồi đặt vào giữa khung (28, 28) để giống chuẩn MNIST.
+    - Resize về kích thước nội vùng 20x20 (tỷ lệ 20/28 theo target_size) bằng nội suy phù hợp.
+    - Đặt vào tâm khung 28x28 và căn chỉnh trọng tâm (center of mass) giống chuẩn MNIST.
     - Chuẩn hóa pixel về [0.0, 1.0], dtype float32.
 
     Args:
-        roi: Ảnh nhị phân 2D của 1 chữ số.
+        roi: Ảnh nhị phân 2D (nền đen, chữ trắng) của 1 chữ số.
         target_size: Kích thước đầu ra mặc định 28.
 
     Returns:
-        Mảng float32 shape (28, 28), giá trị trong [0.0, 1.0].
+        Mảng float32 shape (target_size, target_size), giá trị trong [0.0, 1.0].
     """
-    raise NotImplementedError("Thành viên 1 cần hoàn thiện hàm format_digit_roi()")
+    if target_size < 4:
+        raise ValueError(f"target_size phải >= 4, nhận được {target_size}")
+
+    gray_roi = _to_grayscale(roi)
+    nz_y, nz_x = np.where(gray_roi > 0)
+    if nz_y.size == 0:
+        return np.zeros((target_size, target_size), dtype=np.float32)
+
+    cropped = gray_roi[
+        int(nz_y.min()) : int(nz_y.max()) + 1,
+        int(nz_x.min()) : int(nz_x.max()) + 1,
+    ]
+    h, w = cropped.shape
+    side = max(h, w)
+
+    pad_top = (side - h) // 2
+    pad_bottom = side - h - pad_top
+    pad_left = (side - w) // 2
+    pad_right = side - w - pad_left
+
+    squared = cv2.copyMakeBorder(
+        cropped,
+        pad_top,
+        pad_bottom,
+        pad_left,
+        pad_right,
+        borderType=cv2.BORDER_CONSTANT,
+        value=0,
+    )
+
+    inner_size = max(1, int(round(target_size * 20 / 28)))
+    interp = cv2.INTER_AREA if side > inner_size else cv2.INTER_LINEAR
+    resized = cv2.resize(squared, (inner_size, inner_size), interpolation=interp)
+
+    resized_f = resized.astype(np.float32)
+    max_val = float(resized_f.max())
+    if max_val > 0.0:
+        resized_f = resized_f / max_val
+
+    canvas = np.zeros((target_size, target_size), dtype=np.float32)
+    offset = (target_size - inner_size) // 2
+    canvas[offset : offset + inner_size, offset : offset + inner_size] = resized_f
+
+    return _center_by_mass(canvas)
+
+
+def _extract_contour_roi(
+    binary: np.ndarray,
+    box: Tuple[int, int, int, int],
+    contours: List[np.ndarray],
+) -> np.ndarray:
+    """Cắt vùng ROI chỉ chứa các nét thuộc đúng contour của chữ số, tránh lẫn nét chữ bên cạnh."""
+    x, y, w, h = box
+    crop = binary[y : y + h, x : x + w]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    offset = np.array([[[x, y]]], dtype=np.int32)
+    local_contours = [cnt.astype(np.int32) - offset for cnt in contours]
+    cv2.drawContours(mask, local_contours, -1, 255, thickness=cv2.FILLED)
+    return cv2.bitwise_and(crop, mask)
+
+
+def _merge_broken_digit_fragments(candidates: List[dict]) -> List[dict]:
+    """Gộp các mảnh nét bị đứt theo chiều dọc của cùng 1 chữ số (ví dụ nét ngang trên của số 5)."""
+    if len(candidates) <= 1:
+        return candidates
+
+    merged = [
+        {
+            "box": c["box"],
+            "contours": list(c["contours"]),
+            "fg_pixels": c["fg_pixels"],
+        }
+        for c in candidates
+    ]
+
+    max_h_ref = max(c["box"][3] for c in merged)
+    changed = True
+    while changed:
+        changed = False
+        n = len(merged)
+        for i in range(n):
+            xa, ya, wa, ha = merged[i]["box"]
+            for j in range(i + 1, n):
+                xb, yb, wb, hb = merged[j]["box"]
+
+                overlap_x = min(xa + wa, xb + wb) - max(xa, xb)
+                if overlap_x <= 0:
+                    continue
+                if overlap_x / float(min(wa, wb)) < 0.55:
+                    continue
+
+                gap_y = max(0, max(ya, yb) - min(ya + ha, yb + hb))
+                if gap_y > 0.35 * max(ha, hb):
+                    continue
+
+                ux = min(xa, xb)
+                uy = min(ya, yb)
+                uw = max(xa + wa, xb + wb) - ux
+                uh = max(ya + ha, yb + hb) - uy
+
+                fits_ref_height = uh <= 1.45 * max_h_ref
+                is_single_digit_split = (
+                    gap_y <= 0.15 * min(ha, hb)
+                    and (uh / float(max(uw, 1))) <= 2.3
+                )
+                if not (fits_ref_height or is_single_digit_split):
+                    continue
+
+                merged[i] = {
+                    "box": (ux, uy, uw, uh),
+                    "contours": merged[i]["contours"] + merged[j]["contours"],
+                    "fg_pixels": merged[i]["fg_pixels"] + merged[j]["fg_pixels"],
+                }
+                merged.pop(j)
+                changed = True
+                break
+            if changed:
+                break
+
+    return merged
 
 
 def extract_digits(image: np.ndarray) -> List[Tuple[Tuple[int, int, int, int], np.ndarray]]:
     """Tìm và tách toàn bộ chữ số trong 1 ảnh (hỗ trợ 1 hoặc nhiều chữ số).
 
-    Gợi ý:
-    - Gọi preprocess_image(image).
-    - Dùng cv2.findContours để tìm các contour bên ngoài (RETR_EXTERNAL).
-    - Lọc bỏ nhiễu (bounding box quá nhỏ).
-    - Sắp xếp các bounding box từ trái sang phải (theo tọa độ x).
-    - Với mỗi box (x, y, w, h), cắt ROI và gọi format_digit_roi(roi).
+    Pipeline tách chữ số:
+    1. Gọi preprocess_image(image) để nhị phân hóa về nền đen, chữ trắng.
+    2. Dùng cv2.findContours(..., cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE) tìm contour ngoài.
+    3. Loại bỏ các đường kẻ/khung viền toàn ảnh và nhiễu diện tích quá nhỏ.
+    4. Gộp các mảnh nét bị đứt của cùng 1 chữ số (nếu có) và lọc bỏ nhiễu kích thước nhỏ
+       (w < 5 hoặc h < 10, hoặc các chấm bụi quá nhỏ so với chiều cao chữ số chủ đạo).
+    5. Sắp xếp các bounding box từ trái sang phải theo tọa độ x.
+    6. Cắt ROI sạch theo mask contour và chuẩn hóa về (28, 28) float32 chuẩn MNIST.
 
     Args:
-        image: Ảnh gốc BGR/Grayscale.
+        image: Ảnh gốc BGR/BGRA/Grayscale.
 
     Returns:
         Danh sách các phần tử ((x, y, w, h), digit_28x28), sắp xếp từ trái sang phải.
     """
-    raise NotImplementedError("Thành viên 1 cần hoàn thiện hàm extract_digits()")
+    binary = preprocess_image(image)
+    img_h, img_w = binary.shape
+    is_tiny_image = min(img_h, img_w) <= 32
+
+    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return []
+
+    min_w = 3 if is_tiny_image else 5
+    min_h = 10
+    min_fg_pixels = 8 if is_tiny_image else 15
+
+    raw_candidates = []
+    for cnt in contours:
+        x, y, w, h = cv2.boundingRect(cnt)
+
+        # Loại khung viền bao quanh gần như toàn bộ ảnh hoặc đường kẻ ngang/dọc sát mép
+        if not is_tiny_image:
+            if w > 0.95 * img_w and h > 0.95 * img_h:
+                continue
+            if (w > 0.85 * img_w and h < 0.06 * img_h) or (
+                h > 0.85 * img_h and w < 0.06 * img_w
+            ):
+                continue
+
+        # Giữ tạm mảnh ngang đủ rộng để có thể gộp vào chữ bị đứt nét (vd: nét trên của số 5)
+        is_potential_bar = (not is_tiny_image) and w >= 12 and h >= 4
+        if not is_potential_bar and (w < min_w or h < min_h):
+            continue
+
+        box = (int(x), int(y), int(w), int(h))
+        roi_clean = _extract_contour_roi(binary, box, [cnt])
+        fg_pixels = int(cv2.countNonZero(roi_clean))
+        contour_area = float(cv2.contourArea(cnt))
+
+        if fg_pixels < min_fg_pixels and contour_area < min_fg_pixels:
+            continue
+
+        raw_candidates.append(
+            {
+                "box": box,
+                "contours": [cnt],
+                "fg_pixels": fg_pixels,
+            }
+        )
+
+    if not raw_candidates:
+        return []
+
+    candidates = _merge_broken_digit_fragments(raw_candidates)
+
+    # Áp dụng lại lọc kích thước tối thiểu sau bước gộp mảnh nét đứt
+    candidates = [
+        c
+        for c in candidates
+        if c["box"][2] >= min_w and c["box"][3] >= min_h
+    ]
+    if not candidates:
+        return []
+
+    # Lọc các chấm nhiễu / dấu chấm nhỏ bất thường so với chiều cao chữ số chính trong ảnh
+    if len(candidates) > 1:
+        heights = [c["box"][3] for c in candidates]
+        ref_h = float(np.percentile(heights, 75))
+        max_box_area = max(c["box"][2] * c["box"][3] for c in candidates)
+        filtered = [
+            c
+            for c in candidates
+            if not (
+                c["box"][3] < 0.28 * ref_h
+                and (c["box"][2] * c["box"][3]) < 0.08 * max_box_area
+            )
+        ]
+        if filtered:
+            candidates = filtered
+
+    # Sắp xếp từ trái sang phải theo tọa độ x (ưu tiên y khi x bằng nhau)
+    candidates.sort(key=lambda c: (c["box"][0], c["box"][1]))
+
+    results: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
+    for item in candidates:
+        box = item["box"]
+        roi_clean = _extract_contour_roi(binary, box, item["contours"])
+        digit_28x28 = format_digit_roi(roi_clean, target_size=28)
+        results.append((box, digit_28x28))
+
+    return results
