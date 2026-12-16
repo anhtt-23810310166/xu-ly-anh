@@ -179,19 +179,62 @@ def train_and_evaluate(
     return metrics
 
 
-def load_trained_model(model_path: str = DEFAULT_MODEL_PATH):
+def _prepare_digit_input(digit_28x28: np.ndarray) -> np.ndarray:
+    """Kiểm tra và chuẩn hóa 1 ảnh chữ số về mảng float32 shape (28, 28) trong [0.0, 1.0]."""
+    if not isinstance(digit_28x28, np.ndarray):
+        raise ValueError("Đầu vào digit_28x28 phải là numpy.ndarray.")
+    if digit_28x28.shape != (28, 28):
+        raise ValueError(
+            f"Đầu vào phải có shape (28, 28), nhưng nhận được {digit_28x28.shape}."
+        )
+
+    arr = digit_28x28.astype(np.float32, copy=False)
+    if np.isnan(arr).any() or np.isinf(arr).any():
+        raise ValueError("Ảnh đầu vào chứa giá trị không hợp lệ (NaN/Inf).")
+    if float(arr.max()) > 1.0:
+        arr = arr / 255.0
+    return np.clip(arr, 0.0, 1.0)
+
+
+def load_trained_model(model_path: str = DEFAULT_MODEL_PATH) -> tf.keras.Model:
     """Tải mô hình đã huấn luyện từ ổ đĩa."""
-    raise NotImplementedError("Sẽ hoàn thiện ở PR #2 (feat/model-predict)")
+    if not os.path.isfile(model_path):
+        raise FileNotFoundError(
+            f"Không tìm thấy mô hình tại '{model_path}'. "
+            "Hãy chạy `python -m src.model` để huấn luyện trước."
+        )
+    return tf.keras.models.load_model(model_path)
 
 
 def predict_digit(model, digit_28x28: np.ndarray) -> Tuple[int, float]:
-    """Dự đoán 1 chữ số từ ảnh chuẩn hóa (28, 28)."""
-    raise NotImplementedError("Sẽ hoàn thiện ở PR #2 (feat/model-predict)")
+    """Dự đoán 1 chữ số từ ảnh chuẩn hóa (28, 28) -> (label: int, confidence: float)."""
+    arr = _prepare_digit_input(digit_28x28)
+    batch = arr.reshape(1, 28, 28, 1)
+
+    if isinstance(model, tf.keras.Model):
+        probs = model(batch, training=False).numpy()[0]
+    else:
+        probs = np.asarray(model.predict(batch, verbose=0))[0]
+
+    label = int(np.argmax(probs))
+    confidence = float(probs[label])
+    return label, confidence
 
 
 def predict_batch(model, digits: List[np.ndarray]) -> List[Tuple[int, float]]:
     """Dự đoán danh sách nhiều chữ số theo thứ tự."""
-    return [predict_digit(model, d) for d in digits]
+    if not digits:
+        return []
+
+    prepared = [_prepare_digit_input(d) for d in digits]
+    batch = np.stack(prepared, axis=0)[..., np.newaxis]
+
+    if isinstance(model, tf.keras.Model):
+        probs_batch = model(batch, training=False).numpy()
+    else:
+        probs_batch = np.asarray(model.predict(batch, verbose=0))
+
+    return [(int(np.argmax(p)), float(np.max(p))) for p in probs_batch]
 
 
 if __name__ == "__main__":
