@@ -7,7 +7,7 @@ Quy ước đầu vào / đầu ra chuẩn để ghép với module model.py:
   giá trị chuẩn hóa trong [0.0, 1.0], nền đen (0.0) - chữ trắng (1.0) giống MNIST.
 """
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
@@ -505,8 +505,130 @@ def _merge_broken_digit_fragments(candidates: List[dict]) -> List[dict]:
     return merged
 
 
+def _count_vertical_runs(col_mask: np.ndarray) -> int:
+    """Đếm số đoạn trắng liên tục theo chiều dọc tại một cột pixel."""
+    padded = np.concatenate(([False], col_mask, [False]))
+    return int(np.count_nonzero(~padded[:-1] & padded[1:]))
+
+
+def _tight_crop_subroi(
+    sub_roi: np.ndarray,
+    parent_x: int,
+    parent_y: int,
+    x_offset: int,
+) -> Optional[Tuple[Tuple[int, int, int, int], np.ndarray]]:
+    """Cắt sát vùng có nét chữ sau khi tách và quy đổi tọa độ box về ảnh gốc."""
+    nz_y, nz_x = np.where(sub_roi > 0)
+    if nz_y.size == 0:
+        return None
+    y0, y1 = int(nz_y.min()), int(nz_y.max()) + 1
+    x0, x1 = int(nz_x.min()), int(nz_x.max()) + 1
+    cropped = sub_roi[y0:y1, x0:x1]
+    return (parent_x + x_offset + x0, parent_y + y0, x1 - x0, y1 - y0), cropped
+
+
+def _try_split_touching_roi(
+    roi_clean: np.ndarray,
+    box: Tuple[int, int, int, int],
+    min_w: int,
+    min_h: int,
+    min_fg_pixels: int,
+    depth: int = 0,
+) -> List[Tuple[Tuple[int, int, int, int], np.ndarray]]:
+    """Tách hai chữ số dính nhẹ theo chiều ngang bằng hình chiếu dọc (Vertical Projection)."""
+    x, y, w, h = box
+    if depth >= 2 or w < max(28, 2 * min_w) or h < 16 or (w / float(h)) < 1.25:
+        return [(box, roi_clean)]
+
+    col_counts = np.count_nonzero(roi_clean > 0, axis=0)
+    start_x = int(round(0.28 * w))
+    end_x = int(round(0.72 * w))
+    if end_x <= start_x:
+        return [(box, roi_clean)]
+
+    search_slice = col_counts[start_x : end_x + 1]
+    split_x = start_x + int(np.argmin(search_slice))
+    valley = int(col_counts[split_x])
+
+    left_peak = int(col_counts[:split_x].max()) if split_x > 0 else 0
+    right_peak = int(col_counts[split_x + 1 :].max()) if split_x + 1 < w else 0
+    min_peak = min(left_peak, right_peak)
+
+    if min_peak < max(8, int(0.35 * h)):
+        return [(box, roi_clean)]
+    if valley > max(3, int(0.25 * min_peak)):
+        return [(box, roi_clean)]
+    if _count_vertical_runs(roi_clean[:, split_x] > 0) >= 2:
+        return [(box, roi_clean)]
+
+    left_cropped = _tight_crop_subroi(roi_clean[:, :split_x], x, y, 0)
+    right_cropped = _tight_crop_subroi(roi_clean[:, split_x + 1 :], x, y, split_x + 1)
+    if left_cropped is None or right_cropped is None:
+        return [(box, roi_clean)]
+
+    (lx, ly, lw, lh), left_part = left_cropped
+    (rx, ry, rw, rh), right_part = right_cropped
+    min_split_h = max(min_h, int(0.5 * h))
+
+    if (
+        lw < min_w
+        or rw < min_w
+        or lh < min_split_h
+        or rh < min_split_h
+        or int(cv2.countNonZero(left_part)) < min_fg_pixels
+        or int(cv2.countNonZero(right_part)) < min_fg_pixels
+    ):
+        return [(box, roi_clean)]
+
+    result: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
+    result.extend(
+        _try_split_touching_roi(
+            left_part, (lx, ly, lw, lh), min_w, min_h, min_fg_pixels, depth + 1
+        )
+    )
+    result.extend(
+        _try_split_touching_roi(
+            right_part, (rx, ry, rw, rh), min_w, min_h, min_fg_pixels, depth + 1
+        )
+    )
+    return result
+
+
+def _sort_items_reading_order(
+    items: List[Tuple[Tuple[int, int, int, int], np.ndarray]],
+) -> List[Tuple[Tuple[int, int, int, int], np.ndarray]]:
+    """Sắp xếp danh sách chữ số theo thứ tự đọc: từng hàng từ trên xuống, trái sang phải."""
+    if len(items) <= 1:
+        return items
+
+    median_h = float(np.median([box[3] for box, _ in items]))
+    row_threshold = 0.55 * max(median_h, 1.0)
+    tentative = sorted(items, key=lambda it: (it[0][1] + it[0][3] / 2.0, it[0][0]))
+
+    rows: List[Tuple[float, List[Tuple[Tuple[int, int, int, int], np.ndarray]]]] = []
+    for item in tentative:
+        cy = item[0][1] + item[0][3] / 2.0
+        matched = False
+        for r_idx, (avg_cy, row_items) in enumerate(rows):
+            if abs(cy - avg_cy) <= row_threshold:
+                row_items.append(item)
+                new_avg = sum(it[0][1] + it[0][3] / 2.0 for it in row_items) / len(row_items)
+                rows[r_idx] = (new_avg, row_items)
+                matched = True
+                break
+        if not matched:
+            rows.append((cy, [item]))
+
+    rows.sort(key=lambda r: r[0])
+    ordered: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
+    for _, row_items in rows:
+        row_items.sort(key=lambda it: (it[0][0], it[0][1]))
+        ordered.extend(row_items)
+    return ordered
+
+
 def extract_digits(image: np.ndarray) -> List[Tuple[Tuple[int, int, int, int], np.ndarray]]:
-    """Tìm và tách toàn bộ chữ số trong 1 ảnh (hỗ trợ 1 hoặc nhiều chữ số).
+    """Tìm và tách toàn bộ chữ số trong 1 ảnh (hỗ trợ 1 dòng, nhiều dòng và nét dính nhẹ).
 
     Pipeline tách chữ số:
     1. Gọi preprocess_image(image) để nhị phân hóa về nền đen, chữ trắng.
@@ -514,14 +636,15 @@ def extract_digits(image: np.ndarray) -> List[Tuple[Tuple[int, int, int, int], n
     3. Loại bỏ các đường kẻ/khung viền toàn ảnh và nhiễu diện tích quá nhỏ.
     4. Gộp các mảnh nét bị đứt của cùng 1 chữ số (nếu có) và lọc bỏ nhiễu kích thước nhỏ
        (w < 5 hoặc h < 10, hoặc các chấm bụi quá nhỏ so với chiều cao chữ số chủ đạo).
-    5. Sắp xếp các bounding box từ trái sang phải theo tọa độ x.
-    6. Cắt ROI sạch theo mask contour và chuẩn hóa về (28, 28) float32 chuẩn MNIST.
+    5. Cắt ROI sạch theo mask contour và thử tách hai chữ số dính nhẹ bằng Vertical Projection.
+    6. Sắp xếp các chữ số theo thứ tự đọc: trên xuống dưới theo hàng, trái sang phải trong từng hàng.
+    7. Chuẩn hóa từng ROI về (28, 28) float32 chuẩn MNIST.
 
     Args:
         image: Ảnh gốc BGR/BGRA/Grayscale.
 
     Returns:
-        Danh sách các phần tử ((x, y, w, h), digit_28x28), sắp xếp từ trái sang phải.
+        Danh sách các phần tử ((x, y, w, h), digit_28x28), sắp xếp theo thứ tự đọc.
     """
     binary = preprocess_image(image)
     img_h, img_w = binary.shape
@@ -599,14 +722,20 @@ def extract_digits(image: np.ndarray) -> List[Tuple[Tuple[int, int, int, int], n
         if filtered:
             candidates = filtered
 
-    # Sắp xếp từ trái sang phải theo tọa độ x (ưu tiên y khi x bằng nhau)
-    candidates.sort(key=lambda c: (c["box"][0], c["box"][1]))
-
-    results: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
+    # Cắt ROI sạch và thử tách chữ số dính nhẹ theo chiều ngang trước khi sắp thứ tự đọc
+    expanded_items: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
     for item in candidates:
         box = item["box"]
         roi_clean = _extract_contour_roi(binary, box, item["contours"])
-        digit_28x28 = format_digit_roi(roi_clean, target_size=28)
+        expanded_items.extend(
+            _try_split_touching_roi(roi_clean, box, min_w, min_h, min_fg_pixels)
+        )
+
+    ordered_items = _sort_items_reading_order(expanded_items)
+
+    results: List[Tuple[Tuple[int, int, int, int], np.ndarray]] = []
+    for box, roi_part in ordered_items:
+        digit_28x28 = format_digit_roi(roi_part, target_size=28)
         results.append((box, digit_28x28))
 
     return results

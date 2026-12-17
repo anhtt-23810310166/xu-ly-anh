@@ -5,6 +5,7 @@ Chạy thử:
     streamlit run app.py
 """
 
+import base64
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -19,6 +20,145 @@ ROOT_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = ROOT_DIR / "samples"
 RESULTS_DIR = ROOT_DIR / "results"
 MODEL_PATH = ROOT_DIR / DEFAULT_MODEL_PATH
+
+_CANVAS_HTML = """
+<div class="wrap">
+  <canvas id="pad" width="560" height="220"></canvas>
+  <div class="bar">
+    <button id="btn-run" type="button" class="primary">Nhận diện ngay</button>
+    <button id="btn-clear" type="button">Xóa bảng</button>
+  </div>
+</div>
+"""
+
+_CANVAS_CSS = """
+.wrap { display: flex; flex-direction: column; gap: 10px; max-width: 580px; }
+#pad {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 560 / 220;
+  background: #ffffff;
+  border: 2px solid #94a3b8;
+  border-radius: 10px;
+  cursor: crosshair;
+  touch-action: none;
+}
+.bar { display: flex; gap: 8px; }
+button {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+"""
+
+_CANVAS_JS = """
+export default function (component) {
+  const { data, parentElement, setStateValue } = component;
+  const canvas = parentElement.querySelector("#pad");
+  const btnRun = parentElement.querySelector("#btn-run");
+  const btnClear = parentElement.querySelector("#btn-clear");
+  if (!canvas || !btnRun || !btnClear) return;
+
+  canvas.dataset.strokeWidth = String(data?.strokeWidth ?? 14);
+  if (canvas.dataset.inited === "1") return;
+  canvas.dataset.inited = "1";
+
+  const ctx = canvas.getContext("2d");
+  const clearBoard = () => {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  };
+  clearBoard();
+
+  let drawing = false;
+  let lastPt = null;
+  const toCanvasCoords = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (canvas.width / rect.width),
+      y: (e.clientY - rect.top) * (canvas.height / rect.height),
+    };
+  };
+
+  canvas.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    drawing = true;
+    lastPt = toCanvasCoords(e);
+    ctx.fillStyle = "#111111";
+    ctx.beginPath();
+    ctx.arc(lastPt.x, lastPt.y, Number(canvas.dataset.strokeWidth) / 2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    const pt = toCanvasCoords(e);
+    ctx.strokeStyle = "#111111";
+    ctx.lineWidth = Number(canvas.dataset.strokeWidth);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(lastPt.x, lastPt.y);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    lastPt = pt;
+  });
+
+  const stopDrawing = () => {
+    drawing = false;
+    lastPt = null;
+  };
+  canvas.addEventListener("pointerup", stopDrawing);
+  canvas.addEventListener("pointercancel", stopDrawing);
+
+  btnRun.addEventListener("click", () => {
+    setStateValue("image_b64", canvas.toDataURL("image/png"));
+  });
+  btnClear.addEventListener("click", () => {
+    clearBoard();
+    setStateValue("image_b64", "");
+  });
+}
+"""
+
+_DIGIT_CANVAS = st.components.v2.component(
+    "digit_draw_canvas",
+    html=_CANVAS_HTML,
+    css=_CANVAS_CSS,
+    js=_CANVAS_JS,
+)
+
+
+def digit_draw_canvas(stroke_width: int = 14, key: str = "digit_draw_canvas") -> str:
+    """Hiển thị bảng vẽ chữ số trực tiếp (CCv2) và trả về chuỗi base64 PNG nếu đã vẽ."""
+    res = _DIGIT_CANVAS(
+        data={"strokeWidth": stroke_width},
+        key=key,
+        on_image_b64_change=lambda: None,
+    )
+    return getattr(res, "image_b64", "") or ""
+
+
+def decode_data_url_image(data_url: str) -> Optional[np.ndarray]:
+    """Giải mã chuỗi data URL PNG từ canvas trình duyệt thành mảng numpy BGR."""
+    if not data_url or "," not in data_url:
+        return None
+    _, b64_part = data_url.split(",", 1)
+    if not b64_part.strip():
+        return None
+    raw_bytes = base64.b64decode(b64_part)
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    return cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
 
 
 @st.cache_resource(show_spinner="Đang tải mô hình CNN...")
@@ -232,7 +372,7 @@ def render_preprocessing_steps(
             st.image(overlay, width="stretch")
             st.caption(
                 f"**Bước 5: Tách Contour**  \n"
-                f"Phát hiện {len(boxes)} chữ số (trái → phải)"
+                f"Phát hiện {len(boxes)} chữ số (theo thứ tự đọc)"
             )
 
 
@@ -274,11 +414,16 @@ def main() -> None:
         st.header("Nguồn ảnh đầu vào")
         source_mode = st.radio(
             "Chọn cách nhập ảnh:",
-            options=["Chọn ảnh mẫu (samples/)", "Tải ảnh từ máy (.jpg, .png)"],
+            options=[
+                "Chọn ảnh mẫu (samples/)",
+                "Tải ảnh từ máy (.jpg, .png)",
+                "Vẽ chữ số trực tiếp",
+            ],
         )
 
         image: Optional[np.ndarray] = None
         image_label = ""
+        stroke_width = 14
 
         if source_mode == "Chọn ảnh mẫu (samples/)":
             samples = list_sample_images()
@@ -297,7 +442,7 @@ def main() -> None:
                 chosen_path = SAMPLES_DIR / chosen_name
                 image = load_sample_image(chosen_path)
                 image_label = chosen_name
-        else:
+        elif source_mode == "Tải ảnh từ máy (.jpg, .png)":
             uploaded = st.file_uploader(
                 "Tải ảnh chữ số viết tay:",
                 type=["png", "jpg", "jpeg", "bmp"],
@@ -305,19 +450,36 @@ def main() -> None:
             if uploaded is not None:
                 image = decode_uploaded_image(uploaded)
                 image_label = uploaded.name
+        else:
+            stroke_width = st.slider(
+                "Độ dày nét vẽ (px):",
+                min_value=8,
+                max_value=24,
+                value=14,
+            )
 
         st.divider()
         st.markdown(
-            "**Mẹo chụp ảnh cho kết quả tốt nhất:**\n"
-            "- Viết chữ số rõ nét, có khoảng cách giữa các số.\n"
-            "- Hỗ trợ cả giấy trắng mực đen, mực xanh và bảng tối chữ sáng."
+            "**Mẹo chụp ảnh và vẽ cho kết quả tốt nhất:**\n"
+            "- Viết chữ số rõ nét; hỗ trợ chuỗi nhiều dòng và nét dính nhẹ.\n"
+            "- Hỗ trợ cả giấy trắng mực đen, mực xanh, bảng tối chữ sáng và vẽ trực tiếp."
         )
 
     tab_demo, tab_eval = st.tabs(["Nhận diện chữ số", "Đánh giá mô hình CNN"])
 
     with tab_demo:
+        if source_mode == "Vẽ chữ số trực tiếp":
+            st.subheader("Bảng vẽ chữ số trực tiếp")
+            drawn_b64 = digit_draw_canvas(stroke_width=stroke_width)
+            if drawn_b64:
+                image = decode_data_url_image(drawn_b64)
+                image_label = "bang_ve_truc_tiep.png"
+
         if image is None:
-            st.info("Hãy chọn một ảnh mẫu hoặc tải ảnh chữ số viết tay ở thanh bên trái.")
+            if source_mode == "Vẽ chữ số trực tiếp":
+                st.info("Hãy vẽ chữ số bằng chuột ở khung trên rồi bấm **Nhận diện ngay**.")
+            else:
+                st.info("Hãy chọn một ảnh mẫu hoặc tải ảnh chữ số viết tay ở thanh bên trái.")
         else:
             steps = preprocess_image_with_steps(image)
             extracted = extract_digits(image)

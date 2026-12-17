@@ -5,7 +5,7 @@ Dự án môn Xử lý ảnh — Nhóm 3 thành viên làm việc trên GitHub t
 ## Cấu trúc thư mục
 
 ```text
-├── app.py                     # Giao diện demo Streamlit (upload/chọn ảnh mẫu, 5 bước OpenCV, bounding box, biểu đồ CNN)
+├── app.py                     # Giao diện demo Streamlit (ảnh mẫu, upload ảnh, bảng vẽ trực tiếp CCv2, 5 bước OpenCV, biểu đồ CNN)
 ├── requirements.txt           # Danh sách thư viện Python cần cài
 ├── TASKS.md                   # Bảng phân công nhiệm vụ chi tiết cho từng thành viên
 ├── models/                    # Nơi lưu mô hình đã huấn luyện (.keras / .h5 / .pkl)
@@ -13,7 +13,7 @@ Dự án môn Xử lý ảnh — Nhóm 3 thành viên làm việc trên GitHub t
 ├── samples/                   # Ảnh chữ số viết tay mẫu để test thực tế
 ├── src/
 │   ├── __init__.py
-│   ├── preprocessing.py       # [TV1] Tiền xử lý ảnh (preprocess_image_with_steps) & tách chữ số 28x28
+│   ├── preprocessing.py       # [TV1] Tiền xử lý ảnh, tách số dính, sắp nhiều dòng & chuẩn hóa 28x28
 │   └── model.py               # [TV2] Huấn luyện CNN trên MNIST & hàm dự đoán
 └── tests/
     ├── test_preprocessing.py  # [TV1] Kiểm thử tiền xử lý ảnh
@@ -26,7 +26,7 @@ Dự án môn Xử lý ảnh — Nhóm 3 thành viên làm việc trên GitHub t
 2. **Cân bằng sáng / khử bóng đổ:** Tự động phát hiện vùng sáng không đều theo lưới 4×4 và ước lượng nền bằng hình thái học (`MORPH_CLOSE` / `MORPH_OPEN`) để khử bóng đổ.
 3. **Nhị phân hóa Otsu & đảo nền:** Tìm ngưỡng tự động bằng Otsu và kiểm tra viền ảnh để tự đảo bit, đảm bảo đầu ra luôn là nền đen (`0`) – chữ trắng (`255`).
 4. **Lọc nhiễu & làm dày nét:** Loại các chấm nhiễu siêu nhỏ bằng `connectedComponentsWithStats`, đồng thời làm dày nét mảnh bằng `distanceTransform` kết hợp `MORPH_CLOSE`/`dilate`.
-5. **Tách Contour & dự đoán CNN:** Tìm contour trái → phải, gộp các mảnh nét bị đứt, căn trọng tâm từng chữ số về khung `28×28` chuẩn MNIST và dự đoán bằng CNN (`99.24%` Test Accuracy trên MNIST, `38/38` kiểm thử đạt).
+5. **Tách Contour, cắt số dính & dự đoán CNN:** Tìm contour, gộp mảnh nét đứt, tách chữ số dính nhẹ bằng hình chiếu dọc (*Vertical Projection*), sắp xếp nhiều dòng theo thứ tự đọc (trên xuống dưới, trái sang phải), căn trọng tâm về `28×28` chuẩn MNIST và dự đoán bằng CNN (`99.24%` Test Accuracy trên MNIST, `40/40` kiểm thử đạt). Hỗ trợ vẽ tay trực tiếp trên Streamlit.
 
 ## Cài đặt môi trường
 

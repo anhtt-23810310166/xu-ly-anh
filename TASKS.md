@@ -44,11 +44,12 @@
   - Hoàn thiện `extract_digits(image)`:
     - Tìm contour bằng `cv2.findContours(..., cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)`.
     - Lọc bỏ nhiễu (box có `w < 5` hoặc `h < 10`, hoặc diện tích quá nhỏ).
-    - Sắp xếp các box từ trái sang phải (`key=lambda b: b[0]`).
+    - Tách các cặp chữ số dính nét nhẹ theo chiều ngang bằng hình chiếu dọc (*Vertical Projection*, `_try_split_touching_roi`).
+    - Sắp xếp các box theo thứ tự đọc nhiều dòng: từng hàng từ trên xuống dưới, trái sang phải (`_sort_items_reading_order`).
     - Trả về danh sách `[((x, y, w, h), digit_28x28), ...]`.
 - **Giai đoạn 3 (PR #3 — Nhánh `feat/preprocessing-tests`):**
   - Thêm 5–10 ảnh viết tay thực tế (1 chữ số và dãy nhiều chữ số) vào `samples/`.
-  - Viết test trong `tests/test_preprocessing.py` kiểm tra đúng `shape == (28, 28)`, `dtype == float32`, giá trị nằm trong `[0.0, 1.0]`, tách đúng số lượng chữ số trên ảnh mẫu.
+  - Viết test trong `tests/test_preprocessing.py` kiểm tra đúng `shape == (28, 28)`, `dtype == float32`, giá trị nằm trong `[0.0, 1.0]`, tách đúng số lượng chữ số trên ảnh mẫu, sắp xếp nhiều dòng và tách chữ số dính nhẹ.
 
 ---
 
@@ -64,7 +65,7 @@
   - Viết unit test trong `tests/test_model.py` (kiểm tra load model, input `(28, 28)` trả về `0 <= label <= 9` và `0.0 <= confidence <= 1.0`).
 - **Giai đoạn 3 (PR #3 — Nhánh `feat/ui-streamlit`):**
   - Hoàn thiện `app.py` bằng Streamlit:
-    - Cho phép upload ảnh chữ số viết tay (`.jpg`, `.png`) hoặc chọn ảnh mẫu từ `samples/`.
+    - Cho phép chọn ảnh mẫu từ `samples/`, upload ảnh từ máy (`.jpg`, `.png`) hoặc **vẽ chữ số trực tiếp** trên bảng vẽ tương tác (`st.components.v2.component`).
     - Gọi `extract_digits(image)`, `preprocess_image_with_steps(image)` từ `src.preprocessing` và `predict_batch(model, digits)` từ `src.model`.
     - Vẽ khung chữ nhật (bounding box) + nhãn số + % độ tin cậy lên ảnh kết quả (tự động tránh đè nhãn nhau khi các số đứng sát).
     - Hiển thị dải **5 bước tiền xử lý ảnh (OpenCV)** (`Các bước tiền xử lý ảnh (OpenCV)`), chuỗi số nhận diện được (ví dụ: `"2026"`), bảng ảnh `28x28` sau tiền xử lý và tab **Đánh giá mô hình CNN** (`results/`).

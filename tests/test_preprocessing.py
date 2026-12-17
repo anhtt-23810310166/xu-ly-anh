@@ -322,3 +322,37 @@ def test_preprocess_image_with_steps_matches_preprocess_image():
     assert expected_keys.issubset(blank_steps.keys())
     assert int(blank_steps["final_binary"].max()) == 0
     assert np.array_equal(blank_steps["final_binary"], preprocess_image(blank_img))
+
+
+def test_extract_digits_multi_row_reading_order():
+    """Sắp xếp chữ số nhiều dòng đúng thứ tự đọc: từng hàng từ trên xuống, trái sang phải."""
+    img = np.full((320, 420, 3), 255, dtype=np.uint8)
+    # Hàng 1: 1 2
+    cv2.putText(img, "1", (80, 115), cv2.FONT_HERSHEY_SIMPLEX, 2.8, (15, 15, 15), 8)
+    cv2.putText(img, "2", (240, 118), cv2.FONT_HERSHEY_SIMPLEX, 2.8, (15, 15, 15), 8)
+    # Hàng 2: 3 4
+    cv2.putText(img, "3", (80, 265), cv2.FONT_HERSHEY_SIMPLEX, 2.8, (15, 15, 15), 8)
+    cv2.putText(img, "4", (240, 262), cv2.FONT_HERSHEY_SIMPLEX, 2.8, (15, 15, 15), 8)
+
+    results = extract_digits(img)
+    assert len(results) == 4
+    b0, b1, b2, b3 = [box for box, _ in results]
+    assert b0[1] < b2[1] and b1[1] < b3[1]
+    assert b0[0] < b1[0] and b2[0] < b3[0]
+    for _, digit in results:
+        _assert_mnist_digit_contract(digit)
+
+
+def test_extract_digits_splits_touching_digits():
+    """Hai chữ số dính nét nhẹ theo chiều ngang được tách đôi bằng Vertical Projection."""
+    img = np.full((220, 320, 3), 255, dtype=np.uint8)
+    cv2.putText(img, "2", (70, 165), cv2.FONT_HERSHEY_SIMPLEX, 3.2, (10, 10, 10), 8)
+    cv2.putText(img, "6", (165, 165), cv2.FONT_HERSHEY_SIMPLEX, 3.2, (10, 10, 10), 8)
+    # Nối dính nhẹ hai chữ số tại giữa vùng chân
+    cv2.line(img, (118, 155), (180, 155), (10, 10, 10), 2)
+
+    results = extract_digits(img)
+    assert len(results) == 2
+    assert results[0][0][0] < results[1][0][0]
+    for _, digit in results:
+        _assert_mnist_digit_contract(digit)
