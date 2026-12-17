@@ -7,7 +7,7 @@ Quy ước đầu vào / đầu ra chuẩn để ghép với module model.py:
   giá trị chuẩn hóa trong [0.0, 1.0], nền đen (0.0) - chữ trắng (1.0) giống MNIST.
 """
 
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 import cv2
 import numpy as np
 
@@ -208,6 +208,100 @@ def _thicken_thin_strokes(binary: np.ndarray) -> np.ndarray:
     return cv2.dilate(refined, kernel, iterations=iterations)
 
 
+def _make_blank_steps(
+    gray: np.ndarray,
+    blurred: np.ndarray,
+    blur_ksize: int,
+    bg_is_light: bool,
+    illumination_normalized: bool,
+    illum_corrected: np.ndarray,
+    otsu_threshold: float,
+) -> Dict[str, Any]:
+    """Tạo dict bước tiền xử lý chuẩn khi ảnh trống hoặc không đủ độ tách biệt."""
+    zeros = np.zeros_like(gray, dtype=np.uint8)
+    return {
+        "gray": gray,
+        "blurred": blurred,
+        "blur_ksize": blur_ksize,
+        "bg_is_light": bg_is_light,
+        "illumination_normalized": illumination_normalized,
+        "illum_corrected": illum_corrected,
+        "otsu_threshold": float(otsu_threshold),
+        "otsu_binary": zeros,
+        "inverted_binary": zeros.copy(),
+        "was_inverted": False,
+        "final_binary": zeros.copy(),
+        "strokes_thickened": False,
+    }
+
+
+def preprocess_image_with_steps(image: np.ndarray) -> Dict[str, Any]:
+    """Thực thi pipeline tiền xử lý và trả về ảnh cùng thông số của từng bước trung gian."""
+    gray = _to_grayscale(image)
+    if int(gray.max()) - int(gray.min()) < 10:
+        return _make_blank_steps(gray, gray.copy(), 0, False, False, gray.copy(), 0.0)
+
+    min_dim = min(gray.shape[:2])
+    if min_dim < 60:
+        blur_ksize = 3
+    elif min_dim < 900:
+        blur_ksize = 5
+    else:
+        blur_ksize = 7
+
+    blurred = cv2.GaussianBlur(gray, (blur_ksize, blur_ksize), 0)
+
+    bg_is_light = _is_light_background(blurred)
+    target = blurred.copy()
+    normalized_illum = False
+    if _has_uneven_illumination(blurred, bg_is_light):
+        target = _normalize_illumination(blurred, bg_is_light)
+        normalized_illum = True
+        if int(target.max()) - int(target.min()) < 15:
+            return _make_blank_steps(
+                gray, blurred, blur_ksize, bg_is_light, True, target, 0.0
+            )
+
+    otsu_thresh, otsu_binary = cv2.threshold(
+        target, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+
+    # Kiểm tra độ tách biệt giữa hai lớp sau Otsu để tránh nhiễu trên ảnh nền trống có bóng đổ
+    fg_mask = otsu_binary == 255
+    bg_mask = otsu_binary == 0
+    if np.any(fg_mask) and np.any(bg_mask):
+        class_sep = abs(float(np.mean(target[fg_mask])) - float(np.mean(target[bg_mask])))
+        min_sep = 30.0 if normalized_illum else 12.0
+        if class_sep < min_sep:
+            return _make_blank_steps(
+                gray,
+                blurred,
+                blur_ksize,
+                bg_is_light,
+                normalized_illum,
+                target,
+                float(otsu_thresh),
+            )
+
+    inverted_binary = _ensure_dark_background(otsu_binary)
+    denoised = _remove_tiny_specks(inverted_binary)
+    final_binary = _thicken_thin_strokes(denoised)
+    return {
+        "gray": gray,
+        "blurred": blurred,
+        "blur_ksize": blur_ksize,
+        "bg_is_light": bg_is_light,
+        "illumination_normalized": normalized_illum,
+        "illum_corrected": target,
+        "otsu_threshold": float(otsu_thresh),
+        "otsu_binary": otsu_binary,
+        "inverted_binary": inverted_binary,
+        "was_inverted": not np.array_equal(inverted_binary, otsu_binary),
+        "final_binary": final_binary,
+        "strokes_thickened": not np.array_equal(final_binary, denoised),
+    }
+
+
 def preprocess_image(image: np.ndarray) -> np.ndarray:
     """Chuyển ảnh BGR/BGRA/Grayscale sang ảnh nhị phân nền đen (0) chữ trắng (255).
 
@@ -225,44 +319,7 @@ def preprocess_image(image: np.ndarray) -> np.ndarray:
     Returns:
         Ảnh nhị phân 2D shape (H, W), dtype uint8, giá trị chỉ thuộc {0, 255}.
     """
-    gray = _to_grayscale(image)
-    if int(gray.max()) - int(gray.min()) < 10:
-        return np.zeros_like(gray, dtype=np.uint8)
-
-    min_dim = min(gray.shape[:2])
-    if min_dim < 60:
-        blur_ksize = 3
-    elif min_dim < 900:
-        blur_ksize = 5
-    else:
-        blur_ksize = 7
-
-    blurred = cv2.GaussianBlur(gray, (blur_ksize, blur_ksize), 0)
-
-    bg_is_light = _is_light_background(blurred)
-    target = blurred
-    normalized_illum = False
-    if _has_uneven_illumination(blurred, bg_is_light):
-        target = _normalize_illumination(blurred, bg_is_light)
-        normalized_illum = True
-        if int(target.max()) - int(target.min()) < 15:
-            return np.zeros_like(gray, dtype=np.uint8)
-
-    _, binary = cv2.threshold(target, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    # Kiểm tra độ tách biệt giữa hai lớp sau Otsu để tránh nhiễu trên ảnh nền trống có bóng đổ
-    fg_mask = binary == 255
-    bg_mask = binary == 0
-    if np.any(fg_mask) and np.any(bg_mask):
-        class_sep = abs(float(np.mean(target[fg_mask])) - float(np.mean(target[bg_mask])))
-        min_sep = 30.0 if normalized_illum else 12.0
-        if class_sep < min_sep:
-            return np.zeros_like(gray, dtype=np.uint8)
-
-    binary = _ensure_dark_background(binary)
-    binary = _remove_tiny_specks(binary)
-    binary = _thicken_thin_strokes(binary)
-    return binary
+    return preprocess_image_with_steps(image)["final_binary"]
 
 
 def _center_by_mass(canvas: np.ndarray) -> np.ndarray:

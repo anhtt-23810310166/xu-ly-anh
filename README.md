@@ -5,7 +5,7 @@ Dự án môn Xử lý ảnh — Nhóm 3 thành viên làm việc trên GitHub t
 ## Cấu trúc thư mục
 
 ```text
-├── app.py                     # Giao diện demo Streamlit (upload/vẽ ảnh và hiển thị kết quả)
+├── app.py                     # Giao diện demo Streamlit (upload/chọn ảnh mẫu, 5 bước OpenCV, bounding box, biểu đồ CNN)
 ├── requirements.txt           # Danh sách thư viện Python cần cài
 ├── TASKS.md                   # Bảng phân công nhiệm vụ chi tiết cho từng thành viên
 ├── models/                    # Nơi lưu mô hình đã huấn luyện (.keras / .h5 / .pkl)
@@ -13,12 +13,20 @@ Dự án môn Xử lý ảnh — Nhóm 3 thành viên làm việc trên GitHub t
 ├── samples/                   # Ảnh chữ số viết tay mẫu để test thực tế
 ├── src/
 │   ├── __init__.py
-│   ├── preprocessing.py       # [TV1] Tiền xử lý ảnh & tách từng chữ số về chuẩn 28x28
+│   ├── preprocessing.py       # [TV1] Tiền xử lý ảnh (preprocess_image_with_steps) & tách chữ số 28x28
 │   └── model.py               # [TV2] Huấn luyện CNN trên MNIST & hàm dự đoán
 └── tests/
     ├── test_preprocessing.py  # [TV1] Kiểm thử tiền xử lý ảnh
     └── test_model.py          # [TV2] Kiểm thử mô hình
 ```
+
+## Pipeline xử lý ảnh và nhận diện
+
+1. **Chuyển xám & lọc nhiễu:** Chuyển ảnh BGR/BGRA/Grayscale sang ảnh xám 2D và làm mịn bằng `GaussianBlur` (kernel `3×3`, `5×5` hoặc `7×7` thích nghi theo kích thước ảnh).
+2. **Cân bằng sáng / khử bóng đổ:** Tự động phát hiện vùng sáng không đều theo lưới 4×4 và ước lượng nền bằng hình thái học (`MORPH_CLOSE` / `MORPH_OPEN`) để khử bóng đổ.
+3. **Nhị phân hóa Otsu & đảo nền:** Tìm ngưỡng tự động bằng Otsu và kiểm tra viền ảnh để tự đảo bit, đảm bảo đầu ra luôn là nền đen (`0`) – chữ trắng (`255`).
+4. **Lọc nhiễu & làm dày nét:** Loại các chấm nhiễu siêu nhỏ bằng `connectedComponentsWithStats`, đồng thời làm dày nét mảnh bằng `distanceTransform` kết hợp `MORPH_CLOSE`/`dilate`.
+5. **Tách Contour & dự đoán CNN:** Tìm contour trái → phải, gộp các mảnh nét bị đứt, căn trọng tâm từng chữ số về khung `28×28` chuẩn MNIST và dự đoán bằng CNN (`99.24%` Test Accuracy trên MNIST, `38/38` kiểm thử đạt).
 
 ## Cài đặt môi trường
 

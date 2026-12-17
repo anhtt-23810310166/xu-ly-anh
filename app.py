@@ -13,7 +13,7 @@ import numpy as np
 import streamlit as st
 
 from src.model import DEFAULT_MODEL_PATH, load_trained_model, predict_batch
-from src.preprocessing import extract_digits
+from src.preprocessing import extract_digits, preprocess_image_with_steps
 
 ROOT_DIR = Path(__file__).resolve().parent
 SAMPLES_DIR = ROOT_DIR / "samples"
@@ -65,55 +65,175 @@ def to_display_bgr(image: np.ndarray) -> np.ndarray:
     return image.copy()
 
 
+def _rect_overlap_area(
+    a: Tuple[int, int, int, int],
+    b: Tuple[int, int, int, int],
+    h_pad: int = 2,
+) -> int:
+    """Tính diện tích giao nhau (có đệm ngang) giữa hai hình chữ nhật nhãn."""
+    ix1 = max(a[0] - h_pad, b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2] + h_pad, b[2])
+    iy2 = min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0
+    return (ix2 - ix1) * (iy2 - iy1)
+
+
 def draw_predictions(
     image: np.ndarray,
     boxes: List[Tuple[int, int, int, int]],
     predictions: List[Tuple[int, float]],
 ) -> np.ndarray:
-    """Vẽ bounding box, nhãn số và % độ tin cậy lên bản sao ảnh gốc (trả về RGB)."""
+    """Vẽ bounding box, nhãn số và % độ tin cậy (tránh đè nhãn nhau) lên bản sao ảnh gốc (trả về RGB)."""
     canvas = to_display_bgr(image)
     h_img, w_img = canvas.shape[:2]
 
     # Tự động điều chỉnh độ dày nét & cỡ chữ theo kích thước ảnh
     scale_base = max(h_img, w_img)
     thickness = max(2, int(round(scale_base / 280)))
-    font_scale = max(0.55, min(1.3, scale_base / 700.0))
+    font_scale = max(0.45, min(1.0, scale_base / 850.0))
     font = cv2.FONT_HERSHEY_SIMPLEX
+    compact_labels = len(boxes) >= 4
+    placed_rects: List[Tuple[int, int, int, int]] = []
 
     for (x, y, w, h), (label, conf) in zip(boxes, predictions):
         # Màu xanh lá nếu tự tin >= 80%, màu cam nếu thấp hơn
         color = (34, 197, 94) if conf >= 0.8 else (0, 165, 255)
         cv2.rectangle(canvas, (x, y), (x + w, y + h), color, thickness)
 
-        text = f"{label} ({conf * 100:.1f}%)"
-        (text_w, text_h), baseline = cv2.getTextSize(
-            text, font, font_scale, max(1, thickness - 1)
-        )
+        text = f"{label} ({conf * 100:.0f}%)" if compact_labels else f"{label} ({conf * 100:.1f}%)"
+        font_thick = max(1, thickness - 1)
+        (text_w, text_h), baseline = cv2.getTextSize(text, font, font_scale, font_thick)
         pad = 4
-        text_x = max(0, min(x, w_img - text_w - 2 * pad))
-        text_y = y - pad - baseline
-        if text_y - text_h - pad < 0:
-            text_y = min(h_img - baseline - pad, y + h + text_h + pad)
+        rect_w = text_w + 2 * pad
+        rect_h = text_h + baseline + 2 * pad
 
-        cv2.rectangle(
-            canvas,
-            (text_x, text_y - text_h - pad),
-            (text_x + text_w + 2 * pad, text_y + baseline + pad),
-            color,
-            cv2.FILLED,
-        )
+        x1 = max(0, min(x, max(0, w_img - rect_w)))
+        x2 = min(w_img, x1 + rect_w)
+
+        # Thử đặt nhãn phía trên, phía dưới hoặc dịch tầng lên/xuống để tránh đè nhãn cạnh bên
+        candidate_y1s = [
+            y - 2 - rect_h,
+            y + h + 2,
+            y - 2 - (rect_h + 3) * 2,
+            y + h + 2 + (rect_h + 3),
+            y - 2 - (rect_h + 3) * 3,
+            y + h + 2 + (rect_h + 3) * 2,
+        ]
+        in_bounds_candidates = [
+            (x1, cy1, x2, cy1 + rect_h)
+            for cy1 in candidate_y1s
+            if 0 <= cy1 and cy1 + rect_h <= h_img
+        ]
+
+        chosen_rect: Optional[Tuple[int, int, int, int]] = None
+        for cand in in_bounds_candidates:
+            if all(_rect_overlap_area(cand, prev) == 0 for prev in placed_rects):
+                chosen_rect = cand
+                break
+
+        if chosen_rect is None:
+            if in_bounds_candidates:
+                chosen_rect = min(
+                    in_bounds_candidates,
+                    key=lambda cand: sum(_rect_overlap_area(cand, prev) for prev in placed_rects),
+                )
+            else:
+                cy1 = max(0, min(y - 2 - rect_h, max(0, h_img - rect_h)))
+                chosen_rect = (x1, cy1, x2, min(h_img, cy1 + rect_h))
+
+        placed_rects.append(chosen_rect)
+        rx1, ry1, rx2, ry2 = chosen_rect
+        text_y = ry1 + pad + text_h
+
+        cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), color, cv2.FILLED)
         cv2.putText(
             canvas,
             text,
-            (text_x + pad, text_y),
+            (rx1 + pad, text_y),
             font,
             font_scale,
             (255, 255, 255),
-            max(1, thickness - 1),
+            font_thick,
             cv2.LINE_AA,
         )
 
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
+
+
+def draw_contour_overlay(
+    binary: np.ndarray,
+    boxes: List[Tuple[int, int, int, int]],
+) -> np.ndarray:
+    """Vẽ khung bounding box và chỉ số thứ tự lên ảnh nhị phân để minh họa bước tách contour."""
+    canvas = cv2.cvtColor(binary, cv2.COLOR_GRAY2RGB)
+    h_img, w_img = canvas.shape[:2]
+    scale_base = max(h_img, w_img)
+    thickness = max(2, int(round(scale_base / 280)))
+    font_scale = max(0.45, min(0.95, scale_base / 850.0))
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    color = (34, 197, 94)
+
+    for idx, (x, y, w, h) in enumerate(boxes, start=1):
+        cv2.rectangle(canvas, (x, y), (x + w, y + h), color, thickness)
+        tag = f"#{idx}"
+        (tw, th), _ = cv2.getTextSize(tag, font, font_scale, max(1, thickness - 1))
+        ty = y - 6 if y - th - 6 >= 0 else min(h_img - 4, y + h + th + 4)
+        cv2.putText(
+            canvas,
+            tag,
+            (max(0, min(x, w_img - tw - 2)), ty),
+            font,
+            font_scale,
+            color,
+            max(1, thickness - 1),
+            cv2.LINE_AA,
+        )
+
+    return canvas
+
+
+def render_preprocessing_steps(
+    steps: dict,
+    boxes: List[Tuple[int, int, int, int]],
+) -> None:
+    """Hiển thị 5 bước tiền xử lý OpenCV dưới dạng dải ảnh minh họa phục vụ kiểm tra/demo."""
+    with st.expander("Các bước tiền xử lý ảnh (OpenCV)", expanded=True):
+        c1, c2, c3, c4, c5 = st.columns(5)
+        with c1:
+            k = steps["blur_ksize"]
+            cap1 = f"Kernel {k}×{k}" if k > 0 else "Ảnh đồng nhất"
+            st.image(steps["blurred"], clamp=True, width="stretch")
+            st.caption(f"**Bước 1: Xám + GaussianBlur**  \n{cap1}")
+        with c2:
+            cap2 = (
+                "Đã khử bóng đổ (Morphology)"
+                if steps["illumination_normalized"]
+                else "Ánh sáng đều (giữ nguyên)"
+            )
+            st.image(steps["illum_corrected"], clamp=True, width="stretch")
+            st.caption(f"**Bước 2: Cân bằng sáng**  \n{cap2}")
+        with c3:
+            inv_note = ", đảo nền" if steps["was_inverted"] else ", giữ nền"
+            cap3 = f"Ngưỡng Otsu T={steps['otsu_threshold']:.0f}{inv_note}"
+            st.image(steps["inverted_binary"], clamp=True, width="stretch")
+            st.caption(f"**Bước 3: Otsu + nền đen**  \n{cap3}")
+        with c4:
+            cap4 = (
+                "Lọc chấm + làm dày nét"
+                if steps["strokes_thickened"]
+                else "Lọc chấm nhiễu"
+            )
+            st.image(steps["final_binary"], clamp=True, width="stretch")
+            st.caption(f"**Bước 4: Lọc nhiễu & nét**  \n{cap4}")
+        with c5:
+            overlay = draw_contour_overlay(steps["final_binary"], boxes)
+            st.image(overlay, width="stretch")
+            st.caption(
+                f"**Bước 5: Tách Contour**  \n"
+                f"Phát hiện {len(boxes)} chữ số (trái → phải)"
+            )
 
 
 def upscale_digit_for_display(digit_28x28: np.ndarray, size: int = 112) -> np.ndarray:
@@ -199,6 +319,7 @@ def main() -> None:
         if image is None:
             st.info("Hãy chọn một ảnh mẫu hoặc tải ảnh chữ số viết tay ở thanh bên trái.")
         else:
+            steps = preprocess_image_with_steps(image)
             extracted = extract_digits(image)
             original_rgb = cv2.cvtColor(to_display_bgr(image), cv2.COLOR_BGR2RGB)
 
@@ -208,6 +329,7 @@ def main() -> None:
                     "Vui lòng thử ảnh khác rõ nét hoặc có độ tương phản cao hơn."
                 )
                 st.image(original_rgb, caption=f"Ảnh gốc: {image_label}", width="stretch")
+                render_preprocessing_steps(steps, [])
             else:
                 boxes = [box for box, _ in extracted]
                 digits_28x28 = [digit for _, digit in extracted]
@@ -245,6 +367,8 @@ def main() -> None:
                         width="stretch",
                     )
 
+                st.divider()
+                render_preprocessing_steps(steps, boxes)
                 st.divider()
 
                 # Hiển thị lưới ảnh 28x28 sau tiền xử lý để kiểm chứng

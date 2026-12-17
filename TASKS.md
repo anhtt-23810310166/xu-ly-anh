@@ -7,6 +7,7 @@
 
 > **Chuẩn giao tiếp bắt buộc giữa TV1 và TV2:**
 > - `extract_digits(image)` trả về list `[((x, y, w, h), digit_28x28), ...]` sắp xếp từ trái sang phải.
+> - `preprocess_image_with_steps(image)` trả về dict ảnh và thông số các bước trung gian OpenCV (`gray`, `blurred`, `illum_corrected`, `inverted_binary`, `final_binary` khớp hoàn toàn với `preprocess_image(image)`).
 > - Mỗi `digit_28x28` phải là `numpy.ndarray`, `shape=(28, 28)`, `dtype=np.float32`, giá trị `[0.0, 1.0]`, nền đen (`0.0`), chữ trắng (`1.0`).
 > - `predict_digit(model, digit_28x28)` nhận đúng mảng `(28, 28)` đó và trả về `(label: int, confidence: float)`.
 
@@ -15,12 +16,12 @@
 ## Chi tiết công việc từng người
 
 ### 1. Trưởng nhóm (Người cầm `main`)
-- [ ] Push bộ khung ban đầu lên nhánh `main` trên GitHub.
-- [ ] Vào **Settings -> Branches -> Add branch protection rule** cho `main`:
+- [x] Push bộ khung ban đầu lên nhánh `main` trên GitHub.
+- [x] Vào **Settings -> Branches -> Add branch protection rule** cho `main`:
   - Bật **Require a pull request before merging** (`Require approvals: 1`).
   - Bật **Do not allow bypassing the above settings** (hoặc giữ quyền admin để tự merge khi duyệt PR).
-- [ ] Mời 2 thành viên vào repo (**Settings -> Collaborators**, quyền `Write`).
-- [ ] Duyệt PR theo từng giai đoạn (PR1 -> PR2 -> PR3), kiểm tra code không phá chuẩn giao tiếp, chạy `pytest` và `streamlit run app.py` để nghiệm thu.
+- [x] Mời 2 thành viên vào repo (**Settings -> Collaborators**, quyền `Write`).
+- [x] Duyệt PR theo từng giai đoạn (PR1 -> PR2 -> PR3), kiểm tra code không phá chuẩn giao tiếp, chạy `pytest` và `streamlit run app.py` để nghiệm thu.
 
 ---
 
@@ -28,12 +29,13 @@
 **File phụ trách:** `src/preprocessing.py`, `tests/test_preprocessing.py`, `samples/`
 
 - **Giai đoạn 1 (PR #1 — Nhánh `feat/preprocessing-binarize`):**
-  - Hoàn thiện `preprocess_image(image)`:
-    - Chuyển ảnh BGR sang Grayscale.
-    - Khử nhiễu bằng `cv2.GaussianBlur` (hoặc `cv2.medianBlur`).
-    - Nhị phân hóa bằng `cv2.threshold(..., cv2.THRESH_OTSU)` hoặc `cv2.adaptiveThreshold`.
+  - Hoàn thiện `preprocess_image(image)` và `preprocess_image_with_steps(image)`:
+    - Chuyển ảnh BGR/BGRA/Grayscale sang Grayscale.
+    - Khử nhiễu bằng `cv2.GaussianBlur` với kích thước kernel thích nghi theo độ phân giải.
+    - Tự động phát hiện và cân bằng ánh sáng / khử bóng đổ bằng hình thái học (`MORPH_CLOSE`/`MORPH_OPEN`).
+    - Nhị phân hóa bằng `cv2.threshold(..., cv2.THRESH_OTSU)` và tự kiểm tra tách biệt lớp.
     - Tự động kiểm tra nền: nếu nền sáng hơn chữ (ảnh chụp giấy trắng mực đen), tự đảo bit (`cv2.bitwise_not`) để luôn ra **nền đen, chữ trắng**.
-    - Áp dụng phép toán hình thái học (`dilate`/`morphologyEx`) nhẹ nếu nét viết quá mảnh.
+    - Loại nhiễu chấm nhỏ (`connectedComponentsWithStats`) và áp dụng phép toán hình thái học (`dilate`/`morphologyEx`) nhẹ nếu nét viết quá mảnh.
 - **Giai đoạn 2 (PR #2 — Nhánh `feat/preprocessing-extract`):**
   - Hoàn thiện `format_digit_roi(roi, target_size=28)`:
     - Giữ nguyên tỷ lệ khung hình, padding thành hình vuông.
@@ -63,6 +65,6 @@
 - **Giai đoạn 3 (PR #3 — Nhánh `feat/ui-streamlit`):**
   - Hoàn thiện `app.py` bằng Streamlit:
     - Cho phép upload ảnh chữ số viết tay (`.jpg`, `.png`) hoặc chọn ảnh mẫu từ `samples/`.
-    - Gọi `extract_digits(image)` từ `src.preprocessing` và `predict_batch(model, digits)` từ `src.model`.
-    - Vẽ khung chữ nhật (bounding box) + nhãn số + % độ tin cậy lên ảnh kết quả.
-    - Hiển thị chuỗi số nhận diện được (ví dụ: `"2026"`) và bảng ảnh `28x28` sau tiền xử lý để dễ kiểm chứng.
+    - Gọi `extract_digits(image)`, `preprocess_image_with_steps(image)` từ `src.preprocessing` và `predict_batch(model, digits)` từ `src.model`.
+    - Vẽ khung chữ nhật (bounding box) + nhãn số + % độ tin cậy lên ảnh kết quả (tự động tránh đè nhãn nhau khi các số đứng sát).
+    - Hiển thị dải **5 bước tiền xử lý ảnh (OpenCV)** (`Các bước tiền xử lý ảnh (OpenCV)`), chuỗi số nhận diện được (ví dụ: `"2026"`), bảng ảnh `28x28` sau tiền xử lý và tab **Đánh giá mô hình CNN** (`results/`).

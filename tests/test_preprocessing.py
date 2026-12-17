@@ -10,7 +10,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.preprocessing import extract_digits, format_digit_roi, preprocess_image
+from src.preprocessing import (
+    extract_digits,
+    format_digit_roi,
+    preprocess_image,
+    preprocess_image_with_steps,
+)
 
 SAMPLES_DIR = ROOT_DIR / "samples"
 
@@ -281,3 +286,39 @@ def test_extract_digits_on_sample_images(filename: str, expected_count: int):
         prev_x = x
 
         _assert_mnist_digit_contract(digit, expected_size=28)
+
+
+def test_preprocess_image_with_steps_matches_preprocess_image():
+    """Đảm bảo preprocess_image_with_steps trả đủ các bước và khớp với preprocess_image."""
+    expected_keys = {
+        "gray",
+        "blurred",
+        "blur_ksize",
+        "bg_is_light",
+        "illumination_normalized",
+        "illum_corrected",
+        "otsu_threshold",
+        "otsu_binary",
+        "inverted_binary",
+        "was_inverted",
+        "final_binary",
+        "strokes_thickened",
+    }
+
+    shadow_img = cv2.imread(str(SAMPLES_DIR / "multi_42_shadow.png"))
+    dark_img = cv2.imread(str(SAMPLES_DIR / "single_7_dark_bg.png"))
+    blank_img = np.full((120, 120, 3), 255, dtype=np.uint8)
+
+    shadow_steps = preprocess_image_with_steps(shadow_img)
+    assert expected_keys.issubset(shadow_steps.keys())
+    assert shadow_steps["illumination_normalized"] is True
+    assert np.array_equal(shadow_steps["final_binary"], preprocess_image(shadow_img))
+
+    dark_steps = preprocess_image_with_steps(dark_img)
+    assert expected_keys.issubset(dark_steps.keys())
+    assert np.array_equal(dark_steps["final_binary"], preprocess_image(dark_img))
+
+    blank_steps = preprocess_image_with_steps(blank_img)
+    assert expected_keys.issubset(blank_steps.keys())
+    assert int(blank_steps["final_binary"].max()) == 0
+    assert np.array_equal(blank_steps["final_binary"], preprocess_image(blank_img))
